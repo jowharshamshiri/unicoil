@@ -236,3 +236,29 @@ fn a_mark_between_can_block() {
     // A mark with no letter before it stays, and joins none that follows.
     assert!(nfc("\u{301}e") == "\u{301}e" && nfc("\u{301}e\u{301}") == "\u{301}é");
 }
+
+// The functions of the README's example, as they stand there.
+
+#[partial]
+fn is_same_name(a: &str, b: &str) -> bool {
+    nfc(&fold_case(&nfd(a))) == nfc(&fold_case(&nfd(b)))
+}
+
+#[partial]
+fn without_accents(text: &str) -> String {
+    let mut out = String::new();
+    for c in nfd(text).chars() {
+        if general_category(c) != GeneralCategory::NonspacingMark {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[test]
+#[partial]
+fn the_readme_is_right() {
+    assert!(is_same_name("Zoë STRASSE", "zoe\u{308} straße") && !is_same_name("Zoë", "Zoe") && !is_same_name("a", "b"));
+    assert!(without_accents("Café") == "Cafe" && without_accents("Ångström 1\u{308}") == "Angstrom 1" && without_accents("") == "");
+    assert!(nfc("e\u{301}") == "é" && nfd("é") == "e\u{301}" && nfkc("\u{fb01}²") == "fi2" && to_uppercase("straße") == "STRASSE");
+}

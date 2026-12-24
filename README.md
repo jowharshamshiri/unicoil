@@ -97,7 +97,7 @@ characters, so that a normalized identifier is still one.
 | Output, in bytes | At most 3 times the input for `nfc`, `nfd`, uppercase and folding, 1.5 times for lowercase, and 11 times for `nfkc` and `nfkd` |
 | Memory while normalizing | About 8 bytes for each byte of the text, and 4 for each character of the result, beside the output |
 | Time | Linear, but for a run of marks, which is sorted: n log n in its length. A property is three reads |
-| Tables | 170 KB. A program has only those of the functions that it calls |
+| Size of a program | It has only the tables of the functions that it calls. `general_category` adds 33 KB, `nfc` 92, `nfkc` 125, and all together about 200 |
 
 ## What is proved
 
