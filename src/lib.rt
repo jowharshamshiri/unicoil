@@ -1,0 +1,34 @@
+// Copyright 2026 The unicoil contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Unicode's properties of characters, normalization, case mapping and case folding, at Unicode 18.0.0.
+//!
+//! Every function ends, does not panic and stays in bounds, on any input. That the answers are Unicode's is tested on every
+//! character, and not proved.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod case;
+mod compose;
+mod decompose;
+mod lookup;
+mod normalize;
+mod property;
+mod script;
+mod tables;
+
+pub use case::{CaseMapping, fold_case, folded, lowercase, titlecase, to_lowercase, to_uppercase, uppercase};
+pub use compose::compose;
+pub use decompose::{Decomposition, canonical_decomposition, compatibility_decomposition};
+pub use lookup::{
+    bidi_class, combining_class, east_asian_width, general_category, is_case_ignorable, is_cased, is_id_continue, is_id_start,
+    is_soft_dotted, is_xid_continue, is_xid_start, joining_type, script, script_extensions,
+};
+pub use normalize::{is_nfc, is_nfd, is_nfkc, is_nfkd, nfc, nfd, nfkc, nfkd};
+pub use property::{BidiClass, EastAsianWidth, GeneralCategory, JoiningType};
+pub use script::Script;
+pub use tables::UNICODE_VERSION;
+
+#[cfg(test)]
+mod tests;

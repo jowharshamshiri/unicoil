@@ -1,0 +1,198 @@
+// Copyright 2026 The unicoil contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The values of the properties. Each has the name that Unicode gives it, and its short name beside it.
+
+/// What kind of character it is. No `char` is a `Surrogate`, which is here since Unicode has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GeneralCategory {
+    /// `Cc`
+    Control,
+    /// `Cf`
+    Format,
+    /// `Cn`
+    Unassigned,
+    /// `Co`
+    PrivateUse,
+    /// `Cs`
+    Surrogate,
+    /// `Ll`
+    LowercaseLetter,
+    /// `Lm`
+    ModifierLetter,
+    /// `Lo`
+    OtherLetter,
+    /// `Lt`
+    TitlecaseLetter,
+    /// `Lu`
+    UppercaseLetter,
+    /// `Mc`
+    SpacingMark,
+    /// `Me`
+    EnclosingMark,
+    /// `Mn`
+    NonspacingMark,
+    /// `Nd`
+    DecimalNumber,
+    /// `Nl`
+    LetterNumber,
+    /// `No`
+    OtherNumber,
+    /// `Pc`
+    ConnectorPunctuation,
+    /// `Pd`
+    DashPunctuation,
+    /// `Pe`
+    ClosePunctuation,
+    /// `Pf`
+    FinalPunctuation,
+    /// `Pi`
+    InitialPunctuation,
+    /// `Po`
+    OtherPunctuation,
+    /// `Ps`
+    OpenPunctuation,
+    /// `Sc`
+    CurrencySymbol,
+    /// `Sk`
+    ModifierSymbol,
+    /// `Sm`
+    MathSymbol,
+    /// `So`
+    OtherSymbol,
+    /// `Zl`
+    LineSeparator,
+    /// `Zp`
+    ParagraphSeparator,
+    /// `Zs`
+    SpaceSeparator,
+}
+
+impl GeneralCategory {
+    /// One of the five kinds of letters.
+    pub fn is_letter(self) -> bool {
+        self.is_cased_letter() || self == GeneralCategory::ModifierLetter || self == GeneralCategory::OtherLetter
+    }
+
+    /// An uppercase, lowercase or titlecase letter.
+    pub fn is_cased_letter(self) -> bool {
+        self == GeneralCategory::UppercaseLetter || self == GeneralCategory::LowercaseLetter || self == GeneralCategory::TitlecaseLetter
+    }
+
+    /// A character that joins the one before it, such as an accent.
+    pub fn is_mark(self) -> bool {
+        self == GeneralCategory::NonspacingMark || self == GeneralCategory::SpacingMark || self == GeneralCategory::EnclosingMark
+    }
+
+    pub fn is_number(self) -> bool {
+        self == GeneralCategory::DecimalNumber || self == GeneralCategory::LetterNumber || self == GeneralCategory::OtherNumber
+    }
+
+    pub fn is_punctuation(self) -> bool {
+        match self {
+            GeneralCategory::ConnectorPunctuation | GeneralCategory::DashPunctuation | GeneralCategory::OpenPunctuation
+            | GeneralCategory::ClosePunctuation | GeneralCategory::InitialPunctuation | GeneralCategory::FinalPunctuation
+            | GeneralCategory::OtherPunctuation => true,
+            _ => false,
+        }
+    }
+
+    pub fn is_symbol(self) -> bool {
+        match self {
+            GeneralCategory::MathSymbol | GeneralCategory::CurrencySymbol | GeneralCategory::ModifierSymbol
+            | GeneralCategory::OtherSymbol => true,
+            _ => false,
+        }
+    }
+
+    /// A space, or what separates lines or paragraphs.
+    pub fn is_separator(self) -> bool {
+        self == GeneralCategory::SpaceSeparator || self == GeneralCategory::LineSeparator || self == GeneralCategory::ParagraphSeparator
+    }
+}
+
+/// How a character behaves where text of both directions meets (UAX #9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BidiClass {
+    /// `AL`
+    ArabicLetter,
+    /// `AN`
+    ArabicNumber,
+    /// `B`
+    ParagraphSeparator,
+    /// `BN`
+    BoundaryNeutral,
+    /// `CS`
+    CommonSeparator,
+    /// `EN`
+    EuropeanNumber,
+    /// `ES`
+    EuropeanSeparator,
+    /// `ET`
+    EuropeanTerminator,
+    /// `FSI`
+    FirstStrongIsolate,
+    /// `L`
+    LeftToRight,
+    /// `LRE`
+    LeftToRightEmbedding,
+    /// `LRI`
+    LeftToRightIsolate,
+    /// `LRO`
+    LeftToRightOverride,
+    /// `NSM`
+    NonspacingMark,
+    /// `ON`
+    OtherNeutral,
+    /// `PDF`
+    PopDirectionalFormat,
+    /// `PDI`
+    PopDirectionalIsolate,
+    /// `R`
+    RightToLeft,
+    /// `RLE`
+    RightToLeftEmbedding,
+    /// `RLI`
+    RightToLeftIsolate,
+    /// `RLO`
+    RightToLeftOverride,
+    /// `S`
+    SegmentSeparator,
+    /// `WS`
+    WhiteSpace,
+}
+
+/// How a character joins its neighbours in a cursive script such as Arabic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoiningType {
+    /// `C`
+    JoinCausing,
+    /// `D`
+    DualJoining,
+    /// `L`
+    LeftJoining,
+    /// `R`
+    RightJoining,
+    /// `T`
+    Transparent,
+    /// `U`
+    NonJoining,
+}
+
+/// How wide a character is in East Asian text (UAX #11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EastAsianWidth {
+    /// `A`
+    Ambiguous,
+    /// `F`
+    Fullwidth,
+    /// `H`
+    Halfwidth,
+    /// `N`
+    Neutral,
+    /// `Na`
+    Narrow,
+    /// `W`
+    Wide,
+}
+

@@ -1,0 +1,100 @@
+// Copyright 2026 The unicoil contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The properties of one character.
+
+use crate::property::{BidiClass, EastAsianWidth, GeneralCategory, JoiningType};
+use crate::script::Script;
+use crate::tables;
+
+/// Where a table of three levels has the value of `c`: 512 characters to a page, 16 to a cell.
+pub fn place(top: &[u8], middle: &[u16], c: char) -> usize {
+    let code = c as u32 as usize;
+    let page = top.get(code / 512).copied().unwrap_or(0) as usize;
+    let cell = middle.get(page * 32 + code / 16 % 32).copied().unwrap_or(0) as usize;
+    cell * 16 + code % 16
+}
+
+fn record(c: char) -> usize {
+    tables::RECORD_LEAF.get(place(&tables::RECORD_TOP, &tables::RECORD_MIDDLE, c)).copied().unwrap_or(0) as usize
+}
+
+fn has(c: char, flag: u8) -> bool {
+    tables::RECORD_FLAGS.get(record(c)).copied().unwrap_or(0) & flag != 0
+}
+
+pub fn general_category(c: char) -> GeneralCategory {
+    tables::RECORD_CATEGORY.get(record(c)).copied().unwrap_or(GeneralCategory::Unassigned)
+}
+
+/// Its Canonical_Combining_Class: 0 for all but marks, whose order in normalized text it decides.
+pub fn combining_class(c: char) -> u8 {
+    tables::RECORD_CLASS.get(record(c)).copied().unwrap_or(0)
+}
+
+/// Its Bidi_Class. A code point without a character has one too, by its block.
+pub fn bidi_class(c: char) -> BidiClass {
+    tables::RECORD_BIDI.get(record(c)).copied().unwrap_or(BidiClass::LeftToRight)
+}
+
+pub fn joining_type(c: char) -> JoiningType {
+    tables::RECORD_JOINING.get(record(c)).copied().unwrap_or(JoiningType::NonJoining)
+}
+
+pub fn east_asian_width(c: char) -> EastAsianWidth {
+    tables::RECORD_WIDTH.get(record(c)).copied().unwrap_or(EastAsianWidth::Neutral)
+}
+
+/// Whether an identifier may begin with it (UAX #31).
+pub fn is_id_start(c: char) -> bool {
+    has(c, tables::ID_START)
+}
+
+/// Whether it may stand in an identifier after its first character.
+pub fn is_id_continue(c: char) -> bool {
+    has(c, tables::ID_CONTINUE)
+}
+
+/// `is_id_start`, but for the few characters whose compatibility decomposition may not begin an identifier.
+pub fn is_xid_start(c: char) -> bool {
+    has(c, tables::XID_START)
+}
+
+/// `is_id_continue`, but for the few characters whose compatibility decomposition may not stand in an identifier.
+pub fn is_xid_continue(c: char) -> bool {
+    has(c, tables::XID_CONTINUE)
+}
+
+/// Whether it is uppercase, lowercase or titlecase.
+pub fn is_cased(c: char) -> bool {
+    has(c, tables::CASED)
+}
+
+/// Whether it is passed over where the case of its neighbours matters, as an apostrophe is.
+pub fn is_case_ignorable(c: char) -> bool {
+    has(c, tables::CASE_IGNORABLE)
+}
+
+/// Whether it has a dot that goes when an accent comes above it, as `i` does.
+pub fn is_soft_dotted(c: char) -> bool {
+    has(c, tables::SOFT_DOTTED)
+}
+
+fn script_number(c: char) -> u8 {
+    tables::SCRIPT_LEAF.get(place(&tables::SCRIPT_TOP, &tables::SCRIPT_MIDDLE, c)).copied().unwrap_or(0)
+}
+
+/// The script that it belongs to.
+pub fn script(c: char) -> Script {
+    tables::SCRIPTS.get(script_number(c) as usize).copied().unwrap_or(Script::Unknown)
+}
+
+/// The scripts that it is used with (Script_Extensions): its script alone, if Unicode lists no others.
+pub fn script_extensions(c: char) -> &'static [Script] {
+    let list = tables::EXTENSION_LEAF.get(place(&tables::EXTENSION_TOP, &tables::EXTENSION_MIDDLE, c)).copied().unwrap_or(0);
+    if list != 0 {
+        return tables::EXTENSIONS.get(list as usize).copied().unwrap_or(&[]);
+    }
+    let own = script_number(c) as usize;
+    tables::SCRIPTS.get(own..own + 1).unwrap_or(&[Script::Unknown])
+}

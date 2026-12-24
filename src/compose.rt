@@ -1,0 +1,33 @@
+// Copyright 2026 The unicoil contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! What two characters compose to, and the syllables of Hangul, which have no table (the Unicode Standard, section 3.12).
+
+use crate::tables;
+
+/// The first syllable, and how many there are.
+pub const SYLLABLE: u32 = 0xac00;
+pub const SYLLABLES: u32 = 11172;
+
+/// The first leading consonant and vowel, and the code point before the first trailing consonant.
+pub const LEADING: u32 = 0x1100;
+pub const VOWEL: u32 = 0x1161;
+pub const TRAILING: u32 = 0x11a7;
+
+/// How many leading consonants, vowels and trailing consonants there are, no trailing consonant being one of the last.
+pub const LEADINGS: u32 = 19;
+pub const VOWELS: u32 = 21;
+pub const TRAILINGS: u32 = 28;
+
+/// The character that is canonically equivalent to the two, if there is one that normalization composes: `é` for `e` and U+0301.
+pub fn compose(first: char, second: char) -> Option<char> {
+    let (a, b) = (first as u32, second as u32);
+    if a >= LEADING && a < LEADING + LEADINGS && b >= VOWEL && b < VOWEL + VOWELS {
+        return char::from_u32(SYLLABLE + ((a - LEADING) * VOWELS + (b - VOWEL)) * TRAILINGS);
+    }
+    if a >= SYLLABLE && a < SYLLABLE + SYLLABLES && (a - SYLLABLE) % TRAILINGS == 0 && b > TRAILING && b < TRAILING + TRAILINGS {
+        return char::from_u32(a + (b - TRAILING));
+    }
+    let at = tables::PAIRS.binary_search(&(a as u64 * 0x20_0000 + b as u64)).ok()?;
+    tables::COMPOSED.get(at).copied()
+}

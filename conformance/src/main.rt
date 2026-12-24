@@ -1,0 +1,340 @@
+// Copyright 2026 The unicoil contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Compares unicoil with the files of the Unicode Character Database that fetch.sh puts in the folder named by the argument:
+//! every property and mapping of every character, the case of whole texts, and NormalizationTest.txt. It shares no code with
+//! table/, which made unicoil's tables from most of the same files.
+
+#![dialect(Rust)]
+
+use std::collections::BTreeMap;
+use std::process::ExitCode;
+use unicoil::*;
+
+/// Where the files are, and how many comparisons of each kind were made and how many failed.
+struct State {
+    folder: String,
+    checked: BTreeMap<&'static str, (usize, usize)>,
+}
+
+impl State {
+    fn read(&self, file: &str) -> String {
+        std::fs::read_to_string(format!("{}/{file}", self.folder)).expect(file)
+    }
+
+    /// Counts a comparison, and says which failed, up to ten of a kind.
+    fn check(&mut self, what: &'static str, is_right: bool, about: impl Fn() -> String) {
+        let (count, wrong) = self.checked.entry(what).or_insert((0, 0));
+        *count += 1;
+        if !is_right {
+            *wrong += 1;
+            if *wrong <= 10 {
+                println!("{what}: {}", about());
+            }
+        }
+    }
+}
+
+fn scalar(text: &str) -> u32 {
+    u32::from_str_radix(text.trim(), 16).expect("a code point")
+}
+
+fn text(field: &str) -> String {
+    field.split_whitespace().map(|c| char::from_u32(scalar(c)).expect("a character")).collect()
+}
+
+fn codes(text: &str) -> String {
+    let each: Vec<String> = text.chars().map(|c| format!("{:04X}", c as u32)).collect();
+    each.join(" ")
+}
+
+fn whole(characters: &[char]) -> String {
+    characters.iter().collect()
+}
+
+/// Each line `FIRST[..LAST]; VALUE` of a file, and each `@missing` line before all others, since every listed value goes before
+/// every default.
+fn assigned(content: &str) -> Vec<(u32, u32, String)> {
+    let (mut defaults, mut listed) = (Vec::new(), Vec::new());
+    for line in content.lines() {
+        let (into, line) = match line.strip_prefix("# @missing: ") {
+            Some(rest) => (&mut defaults, rest),
+            None => (&mut listed, line),
+        };
+        let mut fields = line.split('#').next().unwrap().split(';');
+        let (Some(range), Some(value)) = (fields.next(), fields.next()) else { continue };
+        if fields.next().is_some() {
+            continue;
+        }
+        let mut ends = range.split("..").map(|end| scalar(end));
+        let first = ends.next().unwrap();
+        into.push((first, ends.next().unwrap_or(first), value.trim().to_string()));
+    }
+    defaults.append(&mut listed);
+    defaults
+}
+
+/// The last value that a file gives each code point.
+fn values(content: &str) -> Vec<String> {
+    let mut out = vec![String::new(); 0x110000];
+    for (first, last, value) in assigned(content) {
+        for code in first..=last {
+            out[code as usize] = value.clone();
+        }
+    }
+    out
+}
+
+fn has(content: &str, property: &str) -> Vec<bool> {
+    let mut out = vec![false; 0x110000];
+    for (first, last, value) in assigned(content) {
+        if value == property {
+            for code in first..=last {
+                out[code as usize] = true;
+            }
+        }
+    }
+    out
+}
+
+/// The short name of each long one of a property, and the reverse, both to the name that Rattle's `Debug` writes.
+fn names(aliases: &str, property: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for line in aliases.lines() {
+        let fields: Vec<&str> = line.split('#').next().unwrap().split(';').map(|f| f.trim()).collect();
+        if fields.len() > 2 && fields[0] == property {
+            let written = fields[2].replace('_', "");
+            out.insert(fields[1].to_string(), written.clone());
+            out.insert(fields[2].to_string(), written);
+        }
+    }
+    out
+}
+
+/// What UnicodeData.txt says of one character.
+#[derive(Clone)]
+struct Line {
+    category: String,
+    class: u8,
+    decomposition: String,
+    simple: [String; 3],
+}
+
+fn main() -> ExitCode {
+    let Some(folder) = std::env::args().nth(1) else {
+        println!("usage: conformance FOLDER");
+        return ExitCode::from(2);
+    };
+    let mut state = State { folder, checked: BTreeMap::new() };
+    characters(&mut state);
+    texts(&mut state);
+    normalization(&mut state);
+    let mut is_right = true;
+    for (what, (count, wrong)) in &state.checked {
+        println!("right {:>8}  {what}", count - wrong);
+        if *wrong > 0 {
+            println!("wrong {wrong:>8}  {what}");
+            is_right = false;
+        }
+    }
+    if !is_right {
+        return ExitCode::FAILURE;
+    }
+    println!("all are right");
+    ExitCode::SUCCESS
+}
+
+/// UnicodeData.txt, whose `First` line gives the range up to the next.
+fn unicode_data(content: &str) -> Vec<Option<Line>> {
+    let mut out = vec![None; 0x110000];
+    let mut start = None;
+    for line in content.lines() {
+        let f: Vec<&str> = line.split(';').collect();
+        let code = scalar(f[0]);
+        let it = Line {
+            category: f[2].to_string(),
+            class: f[3].parse().expect("a class"),
+            decomposition: f[5].to_string(),
+            simple: [f[12].to_string(), f[13].to_string(), if f[14].is_empty() { f[12] } else { f[14] }.to_string()],
+        };
+        if f[1].ends_with("First>") {
+            start = Some(code);
+            continue;
+        }
+        for each in start.take().unwrap_or(code)..=code {
+            out[each as usize] = Some(it.clone());
+        }
+    }
+    out
+}
+
+/// Every property and mapping of every character.
+fn characters(state: &mut State) {
+    let aliases = state.read("PropertyValueAliases.txt");
+    let [categories, bidi_names, joining_names, width_names, script_names] = ["gc", "bc", "jt", "ea", "sc"].map(|p| names(&aliases, p));
+    let data = unicode_data(&state.read("UnicodeData.txt"));
+    let core = state.read("DerivedCoreProperties.txt");
+    let [id_start, id_continue, xid_start, xid_continue, cased, ignorable] =
+        ["ID_Start", "ID_Continue", "XID_Start", "XID_Continue", "Cased", "Case_Ignorable"].map(|p| has(&core, p));
+    let dotted = has(&state.read("PropList.txt"), "Soft_Dotted");
+    let bidi = values(&state.read("DerivedBidiClass.txt"));
+    let joining = values(&state.read("DerivedJoiningType.txt"));
+    let width = values(&state.read("EastAsianWidth.txt"));
+    let scripts = values(&state.read("Scripts.txt"));
+    let extensions = values(&state.read("ScriptExtensions.txt"));
+
+    // The longer mappings without a condition: lowercase, titlecase and uppercase. And the full folding.
+    let mut special: BTreeMap<u32, [String; 3]> = BTreeMap::new();
+    for line in state.read("SpecialCasing.txt").lines() {
+        let f: Vec<&str> = line.split('#').next().unwrap().split(';').collect();
+        if f.len() == 5 {
+            special.insert(scalar(f[0]), [text(f[1]), text(f[2]), text(f[3])]);
+        }
+    }
+    let mut folding: BTreeMap<u32, String> = BTreeMap::new();
+    for line in state.read("CaseFolding.txt").lines() {
+        let f: Vec<&str> = line.split('#').next().unwrap().split(';').map(|f| f.trim()).collect();
+        if f.len() == 4 && (f[1] == "C" || f[1] == "F") {
+            folding.insert(scalar(f[0]), text(f[2]));
+        }
+    }
+
+    for c in '\0'..=char::MAX {
+        let i = c as usize;
+        let name = || format!("U+{i:04X}");
+        let line = data[i].as_ref();
+        let category = line.map_or("Cn", |l| l.category.as_str());
+        state.check("general_category", format!("{:?}", general_category(c)) == categories[category], name);
+        state.check("combining_class", combining_class(c) == line.map_or(0, |l| l.class), name);
+        state.check("bidi_class", format!("{:?}", bidi_class(c)) == bidi_names[&bidi[i]], name);
+        state.check("joining_type", format!("{:?}", joining_type(c)) == joining_names[&joining[i]], name);
+        state.check("east_asian_width", format!("{:?}", east_asian_width(c)) == width_names[&width[i]], name);
+        state.check("identifiers", [is_id_start(c), is_id_continue(c), is_xid_start(c), is_xid_continue(c)]
+            == [id_start[i], id_continue[i], xid_start[i], xid_continue[i]], name);
+        state.check("properties of case", [is_cased(c), is_case_ignorable(c), is_soft_dotted(c)] == [cased[i], ignorable[i], dotted[i]], name);
+
+        let own = &script_names[&scripts[i]];
+        state.check("script", format!("{:?}", script(c)) == *own && script_names[script(c).code()] == *own, name);
+        let mut expected: Vec<String> = if extensions[i] == "<script>" {
+            vec![own.clone()]
+        } else {
+            extensions[i].split(' ').map(|s| script_names[s].clone()).collect()
+        };
+        let mut given: Vec<String> = script_extensions(c).iter().map(|s| format!("{s:?}")).collect();
+        expected.sort();
+        given.sort();
+        state.check("script_extensions", given == expected, name);
+
+        let simple = |which: usize| match line {
+            Some(l) if !l.simple[which].is_empty() => text(&l.simple[which]),
+            _ => c.to_string(),
+        };
+        let [lower, title, upper] = special.get(&(c as u32)).cloned().unwrap_or_else(|| [simple(1), simple(2), simple(0)]);
+        state.check("uppercase", whole(uppercase(c).as_slice()) == upper, name);
+        state.check("lowercase", whole(lowercase(c).as_slice()) == lower, name);
+        state.check("titlecase", whole(titlecase(c).as_slice()) == title, name);
+        state.check("folded", whole(folded(c).as_slice()) == *folding.get(&(c as u32)).unwrap_or(&c.to_string()), name);
+        let alone = c.to_string();
+        state.check("the case of a text of one character", to_uppercase(&alone) == upper && to_lowercase(&alone) == lower
+            && fold_case(&alone) == whole(folded(c).as_slice()), name);
+    }
+
+    // Every pair of characters that a canonical decomposition of two has composes to its character, or to none if it is excluded.
+    let excluded = has(&state.read("DerivedNormalizationProps.txt"), "Full_Composition_Exclusion");
+    let (mut firsts, mut seconds, mut composites) = (Vec::new(), Vec::new(), BTreeMap::new());
+    for c in '\0'..=char::MAX {
+        let Some(line) = &data[c as usize] else { continue };
+        if line.decomposition.is_empty() || line.decomposition.starts_with('<') {
+            continue;
+        }
+        let pair: Vec<char> = text(&line.decomposition).chars().collect();
+        if pair.len() == 2 {
+            firsts.push(pair[0]);
+            seconds.push(pair[1]);
+            if !excluded[c as usize] {
+                composites.insert((pair[0], pair[1]), c);
+            }
+        }
+    }
+    for list in [&mut firsts, &mut seconds] {
+        list.sort();
+        list.dedup();
+    }
+    for &a in &firsts {
+        for &b in &seconds {
+            state.check("compose", compose(a, b) == composites.get(&(a, b)).copied(), || codes(&whole(&[a, b])));
+        }
+    }
+}
+
+/// The lowercase of texts with a sigma, by the words of the Unicode Standard's table 3-17: it is final if a cased character comes
+/// before it, and none after it, with none but case-ignorable ones between. They are all texts of up to six of these characters.
+fn texts(state: &mut State) {
+    // Cased; cased and case-ignorable; case-ignorable; neither; and the sigma.
+    let letters = ['Α', '\u{345}', '.', '1', 'Σ'];
+    for length in 1..7u32 {
+        for number in 0..5usize.pow(length) {
+            let mut rest = number;
+            let characters: Vec<char> = (0..length).map(|_| { let c = letters[rest % 5]; rest /= 5; c }).collect();
+            let mut expected = String::new();
+            for (at, &c) in characters.iter().enumerate() {
+                let is_word = |c: &&char| **c == 'Α' || **c == 'Σ';
+                let passed = |c: &&char| **c == '.' || **c == '\u{345}';
+                let before = characters[..at].iter().rev().skip_while(passed).next();
+                let after = characters[at + 1..].iter().skip_while(passed).next();
+                expected.push(match c {
+                    'Α' => 'α',
+                    'Σ' if before.filter(is_word).is_some() && after.filter(is_word).is_none() => 'ς',
+                    'Σ' => 'σ',
+                    _ => c,
+                });
+            }
+            let given = whole(&characters);
+            state.check("the final sigma", to_lowercase(&given) == expected, || codes(&given));
+        }
+    }
+}
+
+/// NormalizationTest.txt, by the rules at its head.
+fn normalization(state: &mut State) {
+    let content = state.read("NormalizationTest.txt");
+    let mut is_listed = vec![false; 0x110000];
+    let mut part = "";
+    let mut cases = 0;
+    for line in content.lines() {
+        let line = line.split('#').next().unwrap();
+        if let Some(name) = line.strip_prefix('@') {
+            part = name.trim();
+            continue;
+        }
+        let columns: Vec<String> = line.split(';').take(5).map(text).collect();
+        if columns.len() < 5 {
+            continue;
+        }
+        cases += 1;
+        if part == "Part1" {
+            is_listed[columns[0].chars().next().unwrap() as usize] = true;
+        }
+        // Each form, the column that the first three give, and the one that the last two give.
+        let forms: [(&'static str, fn(&str) -> String, fn(&str) -> bool, usize, usize); 4] =
+            [("nfc", nfc, is_nfc, 1, 3), ("nfd", nfd, is_nfd, 2, 4), ("nfkc", nfkc, is_nfkc, 3, 3), ("nfkd", nfkd, is_nfkd, 4, 4)];
+        for (name, form, is_form, of_canonical, of_compatible) in forms {
+            for (i, given) in columns.iter().enumerate() {
+                let expected = &columns[if i < 3 { of_canonical } else { of_compatible }];
+                state.check(name, form(given) == *expected, || codes(given));
+                state.check("is_nfc and the like", is_form(given) == (given == expected), || format!("{name}, {}", codes(given)));
+            }
+        }
+    }
+    assert!(cases == 20171, "NormalizationTest.txt has {cases} cases");
+    for c in '\0'..=char::MAX {
+        let it = c.to_string();
+        let name = || format!("U+{:04X}", c as u32);
+        if !is_listed[c as usize] {
+            state.check("characters that are every form of themselves", nfc(&it) == it && nfd(&it) == it && nfkc(&it) == it && nfkd(&it) == it
+                && is_nfc(&it) && is_nfd(&it) && is_nfkc(&it) && is_nfkd(&it), name);
+        }
+        state.check("decompositions", whole(canonical_decomposition(c).as_slice()) == nfd(&it)
+            && whole(compatibility_decomposition(c).as_slice()) == nfkd(&it), name);
+    }
+}

@@ -1,0 +1,238 @@
+// Copyright 2026 The unicoil contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! One or more cases for each thing that the code decides. conformance/ compares every character with Unicode's files.
+
+use crate::*;
+
+#[partial]
+fn forms(text: &str, c: &str, d: &str, kc: &str, kd: &str) -> bool {
+    nfc(text) == c && nfd(text) == d && nfkc(text) == kc && nfkd(text) == kd
+        && is_nfc(text) == (text == c) && is_nfd(text) == (text == d) && is_nfkc(text) == (text == kc) && is_nfkd(text) == (text == kd)
+}
+
+#[test]
+#[partial]
+fn characters_have_their_properties() {
+    assert!(UNICODE_VERSION == (18, 0, 0));
+    assert!(general_category('A') == GeneralCategory::UppercaseLetter && general_category('\u{0}') == GeneralCategory::Control);
+    assert!(general_category('\u{1c5}') == GeneralCategory::TitlecaseLetter && general_category('_') == GeneralCategory::ConnectorPunctuation);
+    // The first and last of a range that UnicodeData.txt gives by its ends, and one inside it.
+    assert!(general_category('\u{4e00}') == GeneralCategory::OtherLetter && general_category('\u{8000}') == GeneralCategory::OtherLetter);
+    assert!(general_category('\u{378}') == GeneralCategory::Unassigned && general_category('\u{10fffd}') == GeneralCategory::PrivateUse);
+    assert!(general_category('\u{10ffff}') == GeneralCategory::Unassigned);
+    assert!(combining_class('a') == 0 && combining_class('\u{301}') == 230 && combining_class('\u{323}') == 220 && combining_class('\u{345}') == 240);
+    assert!(joining_type('\u{628}') == JoiningType::DualJoining && joining_type('\u{301}') == JoiningType::Transparent);
+    assert!(joining_type('a') == JoiningType::NonJoining);
+    assert!(east_asian_width('\u{4e00}') == EastAsianWidth::Wide && east_asian_width('a') == EastAsianWidth::Narrow);
+    assert!(east_asian_width('\u{ff21}') == EastAsianWidth::Fullwidth && east_asian_width('\u{5d0}') == EastAsianWidth::Neutral);
+}
+
+#[test]
+#[partial]
+fn a_code_point_without_a_character_has_a_direction() {
+    assert!(bidi_class('a') == BidiClass::LeftToRight && bidi_class('\u{5d0}') == BidiClass::RightToLeft);
+    assert!(bidi_class('\u{627}') == BidiClass::ArabicLetter && bidi_class('1') == BidiClass::EuropeanNumber);
+    // Unassigned: in Hebrew's block, in Arabic Extended-C, in the currency symbols, and elsewhere.
+    assert!(general_category('\u{5ff}') == GeneralCategory::Unassigned && bidi_class('\u{5ff}') == BidiClass::RightToLeft);
+    assert!(general_category('\u{1eeff}') == GeneralCategory::Unassigned && bidi_class('\u{1eeff}') == BidiClass::ArabicLetter);
+    assert!(general_category('\u{20cf}') == GeneralCategory::Unassigned && bidi_class('\u{20cf}') == BidiClass::EuropeanTerminator);
+    assert!(bidi_class('\u{378}') == BidiClass::LeftToRight);
+}
+
+#[test]
+#[partial]
+fn categories_have_groups() {
+    let groups = |c: char| {
+        let it = general_category(c);
+        [it.is_letter(), it.is_cased_letter(), it.is_mark(), it.is_number(), it.is_punctuation(), it.is_symbol(), it.is_separator()]
+    };
+    for c in ['A', 'a', '\u{1c5}'] {
+        assert!(groups(c) == [true, true, false, false, false, false, false]);
+    }
+    for c in ['\u{2b0}', '\u{5d0}'] {
+        assert!(groups(c) == [true, false, false, false, false, false, false]);
+    }
+    for c in ['\u{300}', '\u{903}', '\u{20dd}'] {
+        assert!(groups(c) == [false, false, true, false, false, false, false]);
+    }
+    for c in ['1', '\u{2160}', '\u{bd}'] {
+        assert!(groups(c) == [false, false, false, true, false, false, false]);
+    }
+    for c in ['_', '-', '(', ')', '\u{ab}', '\u{bb}', '!'] {
+        assert!(groups(c) == [false, false, false, false, true, false, false]);
+    }
+    for c in ['+', '$', '^', '\u{a9}'] {
+        assert!(groups(c) == [false, false, false, false, false, true, false]);
+    }
+    for c in [' ', '\u{2028}', '\u{2029}'] {
+        assert!(groups(c) == [false, false, false, false, false, false, true]);
+    }
+    for c in ['\n', '\u{ad}', '\u{e000}', '\u{378}'] {
+        assert!(groups(c) == [false; 7]);
+    }
+}
+
+#[test]
+#[partial]
+fn identifiers_have_their_characters() {
+    let flags = |c: char| [is_id_start(c), is_id_continue(c), is_xid_start(c), is_xid_continue(c)];
+    assert!(flags('a') == [true; 4] && flags('-') == [false; 4]);
+    assert!(flags('1') == [false, true, false, true] && flags('_') == [false, true, false, true]);
+    // U+037A decomposes to a space and a mark, U+0E33 to a mark and a letter.
+    assert!(flags('\u{37a}') == [true, true, false, false] && flags('\u{e33}') == [true, true, false, true]);
+}
+
+#[test]
+#[partial]
+fn case_has_its_properties() {
+    let flags = |c: char| [is_cased(c), is_case_ignorable(c), is_soft_dotted(c)];
+    assert!(flags('a') == [true, false, false] && flags('i') == [true, false, true]);
+    assert!(flags('\'') == [false, true, false] && flags('1') == [false; 3] && flags('\u{345}') == [true, true, false]);
+}
+
+#[test]
+#[partial]
+fn characters_have_scripts() {
+    assert!(script('a') == Script::Latin && script('\u{3b1}') == Script::Greek && script('1') == Script::Common);
+    assert!(script('\u{301}') == Script::Inherited && script('\u{378}') == Script::Unknown);
+    assert!(Script::Latin.code() == "Latn" && Script::OldNorthArabian.code() == "Narb" && Script::Unknown.code() == "Zzzz");
+    // A character that ScriptExtensions.txt does not list has its script alone.
+    assert!(script_extensions('a') == [Script::Latin] && script_extensions('\u{378}') == [Script::Unknown]);
+    assert!(script('\u{2c7}') == Script::Common && script_extensions('\u{2c7}') == [Script::Bopomofo, Script::Latin]);
+}
+
+#[test]
+#[partial]
+fn text_changes_case() {
+    assert!(to_uppercase("Hello, World 09@[`{") == "HELLO, WORLD 09@[`{" && to_lowercase("Hello, World 09@[`{") == "hello, world 09@[`{");
+    assert!(to_uppercase("áι") == "ÁΙ" && to_lowercase("ÁΙ\u{2126}") == "áιω");
+    assert!(to_uppercase("a\u{4e00}") == "A\u{4e00}" && to_lowercase("A\u{4e00}") == "a\u{4e00}");
+    // Beyond U+FFFF.
+    assert!(to_lowercase("\u{10400}\u{10427}") == "\u{10428}\u{1044f}" && to_uppercase("\u{10428}\u{1044f}") == "\u{10400}\u{10427}");
+    // A letter that has a capital since Unicode 18.
+    assert!(uppercase('\u{277}').as_slice() != ['\u{277}']);
+    assert!(to_uppercase("") == "" && to_lowercase("") == "" && fold_case("") == "");
+}
+
+#[test]
+#[partial]
+fn some_mappings_are_longer() {
+    assert!(uppercase('ß').as_slice() == ['S', 'S'] && titlecase('ß').as_slice() == ['S', 's'] && lowercase('ß').as_slice() == ['ß']);
+    assert!(uppercase('\u{390}').as_slice() == ['\u{399}', '\u{308}', '\u{301}']);
+    assert!(uppercase('\u{149}').as_slice() == ['\u{2bc}', 'N'] && lowercase('\u{130}').as_slice() == ['i', '\u{307}']);
+    assert!(to_uppercase("straße \u{fb03}") == "STRASSE FFI");
+    // Those of Turkish and Lithuanian are left out.
+    assert!(to_uppercase("iß") == "ISS" && to_lowercase("I\u{cc}") == "i\u{ec}");
+}
+
+#[test]
+#[partial]
+fn a_title_has_letters_of_its_own() {
+    for c in ['\u{1c4}', '\u{1c5}', '\u{1c6}'] {
+        assert!(uppercase(c).as_slice() == ['\u{1c4}'] && titlecase(c).as_slice() == ['\u{1c5}'] && lowercase(c).as_slice() == ['\u{1c6}']);
+    }
+    assert!(titlecase('a').as_slice() == ['A'] && titlecase('\u{fb01}').as_slice() == ['F', 'i'] && titlecase('1').as_slice() == ['1']);
+}
+
+#[test]
+#[partial]
+fn a_sigma_that_ends_a_word_is_final() {
+    assert!(to_lowercase("ΟΔΟΣ ΣΟΦΟΣ") == "οδος σοφος" && to_lowercase("ΣΣΣ") == "σσς");
+    // Alone it ends no word.
+    assert!(to_lowercase("Σ") == "σ" && to_lowercase(" Σ ") == " σ " && to_lowercase("1Σ") == "1σ");
+    // Case_Ignorable characters are passed over on both sides, also one that is Cased too, U+0345.
+    assert!(to_lowercase("Α.Σ") == "α.ς" && to_lowercase("Α\u{ad}Σ") == "α\u{ad}ς" && to_lowercase("ΑΣ.Α") == "ασ.α");
+    assert!(to_lowercase("ΑΣ\u{ad}\u{ad}Α") == "ασ\u{ad}\u{ad}α" && to_lowercase("ΑΣ.") == "ας." && to_lowercase("ΑΣ. Α") == "ας. α");
+    assert!(to_lowercase("\u{345}Σ") == "\u{345}σ" && to_lowercase("Α\u{345}Σ") == "α\u{345}ς" && to_lowercase("ΑΣ\u{345}") == "ας\u{345}");
+    // Of a single character nothing is known but itself, and neither the other case nor the folding has a final form.
+    assert!(lowercase('Σ').as_slice() == ['σ'] && to_uppercase("ςσ") == "ΣΣ" && fold_case("ΟΔΟΣ") == "οδοσ");
+}
+
+#[test]
+#[partial]
+fn folding_is_full() {
+    assert!(fold_case("Straße") == "strasse" && fold_case("STRASSE") == "strasse" && fold_case("ẞ") == "ss");
+    assert!(folded('ß').as_slice() == ['s', 's'] && folded('ς').as_slice() == ['σ'] && folded('A').as_slice() == ['a']);
+    // Turkish's dotless i is another letter, and Cherokee folds to its capitals.
+    assert!(fold_case("I\u{131}") == "i\u{131}" && folded('\u{ab70}').as_slice() == ['\u{13a0}']);
+}
+
+#[test]
+#[partial]
+fn characters_decompose_in_full() {
+    assert!(canonical_decomposition('é').as_slice() == ['e', '\u{301}'] && canonical_decomposition('e').as_slice() == ['e']);
+    // Through U+00DC.
+    assert!(canonical_decomposition('\u{1d6}').as_slice() == ['u', '\u{308}', '\u{304}']);
+    assert!(canonical_decomposition('\u{1f82}').as_slice() == ['\u{3b1}', '\u{313}', '\u{300}', '\u{345}']);
+    assert!(canonical_decomposition('\u{fb01}').as_slice() == ['\u{fb01}'] && compatibility_decomposition('\u{fb01}').as_slice() == ['f', 'i']);
+    assert!(compatibility_decomposition('é').as_slice() == ['e', '\u{301}'] && compatibility_decomposition('e').as_slice() == ['e']);
+    // The longest.
+    let phrase = compatibility_decomposition('\u{fdfa}');
+    assert!(phrase.as_slice().len() == 18 && phrase.as_slice().first() == Some(&'\u{635}') && phrase.as_slice().last() == Some(&'\u{645}'));
+}
+
+#[test]
+#[partial]
+fn pairs_compose() {
+    assert!(compose('e', '\u{301}') == Some('é') && compose('\u{301}', 'e') == None && compose('e', 'e') == None);
+    assert!(compose('\u{11099}', '\u{110ba}') == Some('\u{1109a}'));
+    // U+0958 and U+2ADC decompose, and are excluded from composition.
+    assert!(canonical_decomposition('\u{958}').as_slice() == ['\u{915}', '\u{93c}'] && compose('\u{915}', '\u{93c}') == None);
+    assert!(compose('\u{2add}', '\u{338}') == None);
+}
+
+#[test]
+#[partial]
+fn syllables_have_no_table() {
+    assert!(canonical_decomposition('\u{ac00}').as_slice() == ['\u{1100}', '\u{1161}']);
+    assert!(canonical_decomposition('\u{ac01}').as_slice() == ['\u{1100}', '\u{1161}', '\u{11a8}']);
+    assert!(canonical_decomposition('\u{d7a3}').as_slice() == ['\u{1112}', '\u{1175}', '\u{11c2}']);
+    assert!(canonical_decomposition('\u{abff}').as_slice() == ['\u{abff}'] && canonical_decomposition('\u{d7a4}').as_slice() == ['\u{d7a4}']);
+    assert!(compose('\u{1100}', '\u{1161}') == Some('\u{ac00}') && compose('\u{1112}', '\u{1175}') == Some('\u{d788}'));
+    assert!(compose('\u{ac00}', '\u{11a8}') == Some('\u{ac01}') && compose('\u{d788}', '\u{11c2}') == Some('\u{d7a3}'));
+    // U+11A7 and U+11C3 are no trailing consonants, and a syllable takes only one.
+    assert!(compose('\u{ac00}', '\u{11a7}') == None && compose('\u{ac00}', '\u{11c3}') == None && compose('\u{ac01}', '\u{11a8}') == None);
+    assert!(compose('\u{1113}', '\u{1161}') == None && compose('\u{1100}', '\u{1176}') == None && compose('\u{d7a4}', '\u{11a8}') == None);
+    assert!(forms("\u{320e}", "\u{320e}", "\u{320e}", "(\u{ac00})", "(\u{1100}\u{1161})"));
+}
+
+#[test]
+#[partial]
+fn text_has_four_forms() {
+    assert!(forms("abc", "abc", "abc", "abc", "abc") && forms("", "", "", "", ""));
+    assert!(forms("é", "é", "e\u{301}", "é", "e\u{301}") && forms("e\u{301}", "é", "e\u{301}", "é", "e\u{301}"));
+    assert!(forms("\u{fb01}", "\u{fb01}", "\u{fb01}", "fi", "fi") && forms("\u{a0}", "\u{a0}", "\u{a0}", " ", " "));
+    // A sign that is another character, and two marks that do not compose again.
+    assert!(forms("\u{212b}", "\u{c5}", "A\u{30a}", "\u{c5}", "A\u{30a}"));
+    assert!(forms("\u{344}", "\u{308}\u{301}", "\u{308}\u{301}", "\u{308}\u{301}", "\u{308}\u{301}"));
+    // A mark in the compatibility decomposition of a letter: U+1E9B is U+017F with a dot, and U+017F an s.
+    assert!(forms("\u{1e9b}\u{323}", "\u{1e9b}\u{323}", "\u{17f}\u{323}\u{307}", "\u{1e69}", "s\u{323}\u{307}"));
+}
+
+#[test]
+#[partial]
+fn marks_are_put_in_order() {
+    // Classes 230 and 220; and three of class 230, which stay in their order.
+    assert!(nfd("q\u{307}\u{323}") == "q\u{323}\u{307}" && !is_nfd("q\u{307}\u{323}") && is_nfd("q\u{323}\u{307}"));
+    assert!(nfd("a\u{301}\u{300}\u{323}\u{302}") == "a\u{323}\u{301}\u{300}\u{302}");
+    assert!(!is_nfkd("q\u{307}\u{323}") && is_nfkd("q\u{323}\u{307}") && is_nfd("q\u{301}\u{300}"));
+    // A letter ends a run, and each run is sorted.
+    assert!(is_nfd("q\u{307}q\u{323}") && is_nfkd("q\u{307}q\u{323}"));
+    assert!(nfd("\u{307}\u{323}a\u{307}\u{323}") == "\u{323}\u{307}a\u{323}\u{307}");
+    // A run that comes in part from a decomposition.
+    assert!(nfd("\u{1d6}\u{323}") == "u\u{323}\u{308}\u{304}");
+}
+
+#[test]
+#[partial]
+fn a_mark_between_can_block() {
+    // One of a lower class does not, one of the same class does.
+    assert!(nfc("a\u{316}\u{301}") == "\u{e1}\u{316}" && nfc("a\u{305}\u{301}") == "a\u{305}\u{301}");
+    assert!(nfc("a\u{308}\u{323}") == "\u{1ea1}\u{308}" && nfc("a\u{301}\u{300}") == "\u{e1}\u{300}");
+    // Two characters of class 0 compose only side by side: U+1100 and U+1161, and U+09C7 and U+09BE.
+    assert!(nfc("\u{1100}\u{301}\u{1161}") == "\u{1100}\u{301}\u{1161}");
+    assert!(nfc("\u{9c7}\u{9be}") == "\u{9cb}" && nfc("\u{9c7}\u{334}\u{9be}") == "\u{9c7}\u{334}\u{9be}");
+    // A mark with no letter before it stays, and joins none that follows.
+    assert!(nfc("\u{301}e") == "\u{301}e" && nfc("\u{301}e\u{301}") == "\u{301}é");
+}

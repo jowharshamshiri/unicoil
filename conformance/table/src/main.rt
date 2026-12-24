@@ -1,0 +1,475 @@
+// Copyright 2026 The unicoil contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Writes src/tables.rt and src/script.rt into the folder OUT, made from the files of the Unicode Character Database that
+//! fetch.sh puts in the folder DATA:
+//!
+//!     table DATA OUT
+//!
+//! It stops at anything in the files that it does not know. Before it writes a table of three levels, it reads every code
+//! point back.
+
+#![dialect(Rust)]
+
+use std::collections::BTreeMap;
+use std::fmt::Write;
+
+const CODES: usize = 0x110000;
+
+/// The numbers of code points to a page and to a cell of a table of three levels. src/lookup.rt has them too.
+const PAGE: usize = 512;
+const CELL: usize = 16;
+
+/// The number after the last code point: a value that is at least this names a mapping to several characters.
+const LONG: i32 = 0x110000;
+
+fn number(text: &str) -> usize {
+    usize::from_str_radix(text.trim(), 16).expect("a code point")
+}
+
+fn numbers(text: &str) -> Vec<usize> {
+    text.split_whitespace().map(number).collect()
+}
+
+/// `A..B` or `A`, as its first and last.
+fn range(text: &str) -> (usize, usize) {
+    match text.trim().split_once("..") {
+        Some((first, last)) => (number(first), number(last)),
+        None => (number(text), number(text)),
+    }
+}
+
+/// `Old_North_Arabian` as `OldNorthArabian`.
+fn variant(name: &str) -> String {
+    name.trim().split('_').collect()
+}
+
+/// The files, each by its lines without comments.
+struct Data {
+    folder: String,
+}
+
+impl Data {
+    fn whole(&self, file: &str) -> String {
+        std::fs::read_to_string(format!("{}/{file}", self.folder)).expect(file)
+    }
+
+    /// The fields of each line.
+    fn rows(&self, file: &str) -> Vec<Vec<String>> {
+        let mut out = Vec::new();
+        for line in self.whole(file).lines() {
+            let line = line.split('#').next().unwrap();
+            if !line.trim().is_empty() {
+                out.push(line.split(';').map(|field| field.trim().to_string()).collect());
+            }
+        }
+        out
+    }
+
+    /// The code points of one property that a character has or has not.
+    fn having(&self, file: &str, property: &str) -> Vec<bool> {
+        let mut out = vec![false; CODES];
+        for row in self.rows(file) {
+            if row.len() == 2 && row[1] == property {
+                let (first, last) = range(&row[0]);
+                out[first..=last].fill(true);
+            }
+        }
+        assert!(out.contains(&true), "{file} has no {property}");
+        out
+    }
+
+    /// The names of a property's values: each short one with its long one.
+    fn values(&self, property: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for row in self.rows("PropertyValueAliases.txt") {
+            if row[0] == property {
+                out.push((row[1].clone(), row[2].clone()));
+            }
+        }
+        assert!(!out.is_empty(), "no values of {property}");
+        out
+    }
+
+    /// The value of each code point, as its number in `values`: what the file lists, or else what its `@missing` lines say, of
+    /// which a later one goes before an earlier.
+    fn valued(&self, file: &str, values: &[(String, String)]) -> Vec<usize> {
+        let find = |name: &str| values.iter().position(|v| v.0 == name || v.1 == name).unwrap_or_else(|| panic!("{file}: {name}"));
+        let mut out = vec![usize::MAX; CODES];
+        for line in self.whole(file).lines() {
+            if let Some(rest) = line.strip_prefix("# @missing: ") {
+                let (codes, name) = rest.split_once(';').expect("a default");
+                let (first, last) = range(codes);
+                out[first..=last].fill(find(name.trim()));
+            }
+        }
+        assert!(!out.contains(&usize::MAX), "{file}: a code point has no default");
+        for row in self.rows(file) {
+            assert!(row.len() == 2, "{file}: {row:?}");
+            let (first, last) = range(&row[0]);
+            out[first..=last].fill(find(&row[1]));
+        }
+        out
+    }
+}
+
+/// The text of a file with tables, and how many bytes the tables take.
+struct Out {
+    text: String,
+    bytes: usize,
+}
+
+impl Out {
+    fn table(&mut self, note: &str, name: &str, kind: &str, size: usize, values: &[String]) {
+        self.bytes += size * values.len();
+        writeln!(self.text, "\n/// {note}\npub static {name}: [{kind}; {}] = [", values.len()).unwrap();
+        let mut line = String::from("   ");
+        for value in values {
+            if line.len() + value.len() + 2 > 124 {
+                writeln!(self.text, "{line}").unwrap();
+                line = String::from("   ");
+            }
+            write!(line, " {value},").unwrap();
+        }
+        writeln!(self.text, "{line}\n];").unwrap();
+    }
+
+    fn integers(&mut self, note: &str, name: &str, kind: &str, values: &[usize]) {
+        let (size, most) = match kind {
+            "u8" => (1, 0xff),
+            "u16" => (2, 0xffff),
+            "u32" => (4, 0xffff_ffff),
+            "u64" => (8, usize::MAX),
+            _ => panic!("{kind}"),
+        };
+        assert!(values.iter().all(|&v| v <= most), "{name}: a number is too large");
+        self.table(note, name, kind, size, &values.iter().map(|v| v.to_string()).collect::<Vec<_>>());
+    }
+
+    fn characters(&mut self, note: &str, name: &str, values: &[usize]) {
+        self.table(note, name, "char", 4, &values.iter().map(|&v| character(v)).collect::<Vec<_>>());
+    }
+
+    /// A table of three levels: `NAME_TOP` has each page's place in `NAME_MIDDLE`, which has each cell's in `NAME_LEAF`.
+    fn levels(&mut self, note: &str, name: &str, kind: &str, values: &[usize]) {
+        let (cells, leaf) = shared(values, CELL);
+        let (top, middle) = shared(&cells, PAGE / CELL);
+        for code in 0..CODES {
+            let cell = middle[top[code / PAGE] * (PAGE / CELL) + code / CELL % (PAGE / CELL)];
+            assert!(leaf[cell * CELL + code % CELL] == values[code], "{name}: {code:x} does not read back");
+        }
+        self.integers(note, &format!("{name}_TOP"), "u8", &top);
+        self.integers("The cells of its pages.", &format!("{name}_MIDDLE"), "u16", &middle);
+        self.integers("The values of its cells.", &format!("{name}_LEAF"), kind, &leaf);
+    }
+}
+
+fn character(code: usize) -> String {
+    format!("'\\u{{{code:x}}}'")
+}
+
+/// The blocks of `values`, each kept once, and which one stands at each place.
+fn shared(values: &[usize], block: usize) -> (Vec<usize>, Vec<usize>) {
+    let mut seen: BTreeMap<&[usize], usize> = BTreeMap::new();
+    let (mut places, mut kept) = (Vec::new(), Vec::new());
+    for part in values.chunks(block) {
+        let next = seen.len();
+        let place = *seen.entry(part).or_insert(next);
+        if place == next {
+            kept.extend_from_slice(part);
+        }
+        places.push(place);
+    }
+    (places, kept)
+}
+
+/// The distinct values in the order of their first appearance, and the number of each code point's.
+fn numbered<T: Clone + Ord>(values: &[T]) -> (Vec<usize>, Vec<T>) {
+    let mut seen: BTreeMap<T, usize> = BTreeMap::new();
+    let (mut places, mut kept) = (Vec::new(), Vec::new());
+    for value in values {
+        let next = seen.len();
+        let place = *seen.entry(value.clone()).or_insert(next);
+        if place == next {
+            kept.push(value.clone());
+        }
+        places.push(place);
+    }
+    (places, kept)
+}
+
+/// Texts one after another, each only once, also where it is part of another: the characters, and each text's place and length.
+fn joined(texts: &[Vec<usize>]) -> (Vec<usize>, Vec<usize>) {
+    let mut order: Vec<usize> = (0..texts.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(texts[i].len()));
+    let (mut all, mut entries) = (Vec::new(), vec![0; texts.len()]);
+    for i in order {
+        let text = &texts[i];
+        assert!(text.len() > 0 && text.len() < 32, "a text is too long");
+        let at = match all.windows(text.len()).position(|part: &[usize]| part == text.as_slice()) {
+            Some(at) => at,
+            None => {
+                all.extend_from_slice(text);
+                all.len() - text.len()
+            }
+        };
+        entries[i] = at * 32 + text.len();
+    }
+    (all, entries)
+}
+
+/// The decomposition of `code`, applied until nothing is left to decompose.
+fn full(raw: &BTreeMap<usize, (bool, Vec<usize>)>, code: usize, with_compatibility: bool) -> Vec<usize> {
+    match raw.get(&code) {
+        Some((is_compatibility, text)) if with_compatibility || !is_compatibility => {
+            text.iter().flat_map(|&c| full(raw, c, with_compatibility)).collect()
+        }
+        _ => vec![code],
+    }
+}
+
+/// The tables of one kind of decomposition. `texts` has those of the code points that have one.
+fn decompositions(out: &mut Out, name: &str, note: &str, texts: &BTreeMap<usize, Vec<usize>>, longest: usize) {
+    assert!(texts.values().map(|t| t.len()).max() == Some(longest), "{name}: the longest is not of {longest}");
+    let listed: Vec<usize> = texts.keys().copied().collect();
+    let (which, distinct) = numbered(&texts.values().cloned().collect::<Vec<_>>());
+    let mut values = vec![0; CODES];
+    for (i, &code) in listed.iter().enumerate() {
+        values[code] = which[i] + 1;
+    }
+    let (chars, entries) = joined(&distinct);
+    out.levels(note, name, "u16", &values);
+    let mut at = vec![0];
+    at.extend(entries);
+    out.integers("Each decomposition's place among the characters, 32 times, and its length.", &format!("{name}_AT"), "u32", &at);
+    out.characters("The characters of these decompositions.", &format!("{name}_CHARS"), &chars);
+}
+
+/// The tables of one case mapping.
+fn mappings(out: &mut Out, name: &str, note: &str, texts: &BTreeMap<usize, Vec<usize>>) {
+    let mut long: Vec<Vec<usize>> = Vec::new();
+    let mut steps: Vec<i32> = vec![0; CODES];
+    for (&code, text) in texts {
+        assert!(text.len() >= 1 && text.len() <= 3 && !text.contains(&0), "{name}: {code:x}");
+        steps[code] = if text.len() == 1 {
+            text[0] as i32 - code as i32
+        } else {
+            let at = long.iter().position(|t| t == text).unwrap_or_else(|| {
+                long.push(text.clone());
+                long.len() - 1
+            });
+            LONG + at as i32
+        };
+    }
+    let (values, distinct) = numbered(&steps);
+    out.levels(note, name, "u8", &values);
+    out.table("The step to each other case, or `LONG` and the number of a longer text.", &format!("{name}_STEP"), "i32", 4,
+        &distinct.iter().map(|v| v.to_string()).collect::<Vec<_>>());
+    let rows: Vec<String> = long.iter().map(|text| {
+        let each: Vec<String> = (0..3).map(|i| character(text.get(i).copied().unwrap_or(0))).collect();
+        format!("[{}]", each.join(", "))
+    }).collect();
+    out.table("The longer texts, with U+0000 after one of two.", &format!("{name}_LONG"), "[char; 3]", 12, &rows);
+}
+
+fn head(about: &str) -> String {
+    format!("// Copyright 2026 The unicoil contributors\n// SPDX-License-Identifier: Apache-2.0 AND Unicode-3.0\n\n\
+        //! {about}\n//!\n//! Made from the Unicode Character Database 18.0.0, whose licence NOTICE has. conformance/table/ writes this file: do not\n\
+        //! edit it.\n")
+}
+
+fn main() {
+    let arguments: Vec<String> = std::env::args().collect();
+    assert!(arguments.len() == 3, "usage: table DATA OUT");
+    let data = Data { folder: arguments[1].clone() };
+    for file in ["PropList", "DerivedCoreProperties", "DerivedNormalizationProps", "DerivedBidiClass", "DerivedJoiningType",
+        "EastAsianWidth", "Scripts", "ScriptExtensions", "SpecialCasing", "CaseFolding", "PropertyValueAliases"]
+    {
+        let version = format!("# {file}-18.0.0.txt");
+        assert!(data.whole(&format!("{file}.txt")).lines().next() == Some(version.as_str()), "{file} is of another version");
+    }
+
+    // UnicodeData.txt.
+    let categories: Vec<(String, String)> = data.values("gc").into_iter()
+        .filter(|v| v.0.len() == 2 && v.0 != "LC").collect();
+    assert!(categories.len() == 30, "there are not 30 general categories");
+    let unassigned = categories.iter().position(|v| v.0 == "Cn").unwrap();
+    let (mut category, mut class) = (vec![unassigned; CODES], vec![0; CODES]);
+    let mut raw: BTreeMap<usize, (bool, Vec<usize>)> = BTreeMap::new();
+    let mut simple: [BTreeMap<usize, Vec<usize>>; 3] = [BTreeMap::new(), BTreeMap::new(), BTreeMap::new()];
+    let mut first_of_range = None;
+    for line in data.whole("UnicodeData.txt").lines() {
+        let fields: Vec<&str> = line.split(';').collect();
+        assert!(fields.len() == 15, "UnicodeData.txt: {line}");
+        let code = number(fields[0]);
+        if fields[1].ends_with(", First>") {
+            first_of_range = Some(code);
+            continue;
+        }
+        let first = first_of_range.take().unwrap_or(code);
+        assert!((first != code) == fields[1].ends_with(", Last>"), "UnicodeData.txt: {line}");
+        category[first..=code].fill(categories.iter().position(|v| v.0 == fields[2]).expect("a category"));
+        class[first..=code].fill(fields[3].parse::<usize>().expect("a class"));
+        if fields[5] != "" {
+            assert!(first == code);
+            let (tag, text) = match fields[5].split_once('>') {
+                Some((_, text)) => (true, text),
+                None => (false, fields[5]),
+            };
+            raw.insert(code, (tag, numbers(text)));
+        }
+        // Uppercase, lowercase and titlecase. A titlecase that is left out is the uppercase.
+        for (i, field) in [fields[12], fields[13], if fields[14] == "" { fields[12] } else { fields[14] }].iter().enumerate() {
+            if *field != "" && number(field) != code {
+                assert!(first == code);
+                simple[i].insert(code, vec![number(field)]);
+            }
+        }
+    }
+    assert!(first_of_range.is_none());
+
+    // The longer mappings, without those of a language or a context. The only context is the final sigma's, which src/case.rt has.
+    let [mut upper, mut lower, mut title] = simple;
+    let mut sigmas = 0;
+    for row in data.rows("SpecialCasing.txt") {
+        assert!(row.len() == 5 || row.len() == 6, "SpecialCasing.txt: {row:?}");
+        let code = number(&row[0]);
+        if row.len() == 6 {
+            match row[4].split(' ').next().unwrap() {
+                "lt" | "tr" | "az" => {}
+                "Final_Sigma" => {
+                    assert!(code == 0x3a3 && numbers(&row[1]) == [0x3c2] && lower[&code] == [0x3c3]);
+                    sigmas += 1;
+                }
+                other => panic!("SpecialCasing.txt has the condition {other}"),
+            }
+            continue;
+        }
+        for (field, map) in [(1, &mut lower), (2, &mut title), (3, &mut upper)] {
+            let text = numbers(&row[field]);
+            if text == [code] { map.remove(&code) } else { map.insert(code, text) };
+        }
+    }
+    assert!(sigmas == 1, "SpecialCasing.txt has no final sigma");
+    let mut folding = BTreeMap::new();
+    for row in data.rows("CaseFolding.txt") {
+        match row[1].as_str() {
+            "C" | "F" => assert!(folding.insert(number(&row[0]), numbers(&row[2])).is_none()),
+            "S" | "T" => {}
+            other => panic!("CaseFolding.txt has the status {other}"),
+        }
+    }
+
+    // One record for each character's short properties.
+    let bidi_classes = data.values("bc");
+    let joining_types = data.values("jt");
+    let widths = data.values("ea");
+    let bidi = data.valued("DerivedBidiClass.txt", &bidi_classes);
+    let joining = data.valued("DerivedJoiningType.txt", &joining_types);
+    let width = data.valued("EastAsianWidth.txt", &widths);
+    let core = |property| data.having("DerivedCoreProperties.txt", property);
+    let flags = [("ID_START", core("ID_Start")), ("ID_CONTINUE", core("ID_Continue")), ("XID_START", core("XID_Start")),
+        ("XID_CONTINUE", core("XID_Continue")), ("CASED", core("Cased")), ("CASE_IGNORABLE", core("Case_Ignorable")),
+        ("SOFT_DOTTED", data.having("PropList.txt", "Soft_Dotted"))];
+    let records: Vec<[usize; 6]> = (0..CODES).map(|c| {
+        let held = flags.iter().enumerate().map(|(i, flag)| (flag.1[c] as usize) << i).sum();
+        [category[c], class[c], bidi[c], joining[c], width[c], held]
+    }).collect();
+    let (record, records) = numbered(&records);
+
+    let mut out = Out { text: head("The tables of characters."), bytes: 0 };
+    writeln!(out.text, "\nuse crate::property::{{BidiClass, EastAsianWidth, GeneralCategory, JoiningType}};\nuse crate::script::Script;\n").unwrap();
+    writeln!(out.text, "/// The version of Unicode that the tables are made from.\npub const UNICODE_VERSION: (u8, u8, u8) = (18, 0, 0);\n").unwrap();
+    writeln!(out.text, "/// A step that is no step but, less this, the number of a longer text.\npub const LONG: i32 = {LONG};\n").unwrap();
+    writeln!(out.text, "/// The bits of `RECORD_FLAGS`.").unwrap();
+    for (i, flag) in flags.iter().enumerate() {
+        writeln!(out.text, "pub const {}: u8 = {};", flag.0, 1 << i).unwrap();
+    }
+    out.levels("Each character's record, by its page.", "RECORD", "u16", &record);
+    for (field, name, kind, values) in [(0, "CATEGORY", "GeneralCategory", &categories), (2, "BIDI", "BidiClass", &bidi_classes),
+        (3, "JOINING", "JoiningType", &joining_types), (4, "WIDTH", "EastAsianWidth", &widths)]
+    {
+        let cells: Vec<String> = records.iter().map(|r| format!("{kind}::{}", variant(&values[r[field]].1))).collect();
+        out.table(&format!("The {kind} of each record."), &format!("RECORD_{name}"), kind, 1, &cells);
+    }
+    out.integers("The combining class of each record.", "RECORD_CLASS", "u8", &records.iter().map(|r| r[1]).collect::<Vec<_>>());
+    out.integers("The properties that a character has or has not, of each record.", "RECORD_FLAGS", "u8",
+        &records.iter().map(|r| r[5]).collect::<Vec<_>>());
+
+    // Normalization. The Hangul syllables are left to src/hangul.rt.
+    assert!(raw.values().all(|(_, text)| text.iter().all(|c| !(0xac00..0xd7a4).contains(c))), "a syllable in a decomposition");
+    let mut canonical = BTreeMap::new();
+    let mut compatibility = BTreeMap::new();
+    for &code in raw.keys() {
+        let (by_canon, by_all) = (full(&raw, code, false), full(&raw, code, true));
+        if by_all != by_canon {
+            compatibility.insert(code, by_all);
+        }
+        if by_canon != [code] {
+            canonical.insert(code, by_canon);
+        }
+    }
+    // src/normalize.rt has these two bounds: nothing before U+0300 changes in NFC, and nothing before U+00A0 in NFKC.
+    assert!(raw.values().all(|(is_compatibility, text)| *is_compatibility || text.len() == 1 || text[1] >= 0x300), "a pair before U+0300");
+    assert!(canonical.iter().all(|(&code, text)| code >= 0x300 || text.len() > 1), "NFC changes a character before U+0300");
+    assert!(raw.keys().next() == Some(&0xa0), "the first decomposition is not that of U+00A0");
+    decompositions(&mut out, "CANONICAL", "Each character's canonical decomposition, by its page; 0 if it has none.", &canonical, 4);
+    decompositions(&mut out, "COMPATIBILITY", "Each character's compatibility decomposition, by its page; 0 if the canonical one is the same.",
+        &compatibility, 18);
+    let excluded = data.having("DerivedNormalizationProps.txt", "Full_Composition_Exclusion");
+    let mut pairs = BTreeMap::new();
+    for (&code, (is_compatibility, text)) in &raw {
+        if !is_compatibility && text.len() == 2 && !excluded[code] {
+            assert!(pairs.insert(text[0] * 0x20_0000 + text[1], code).is_none(), "two composites of one pair");
+        }
+    }
+    out.integers("The pairs that compose, each as its first character times 2^21 and its second, ascending.", "PAIRS", "u64",
+        &pairs.keys().copied().collect::<Vec<_>>());
+    out.characters("What each pair composes to.", "COMPOSED", &pairs.values().copied().collect::<Vec<_>>());
+
+    mappings(&mut out, "UPPER", "Which step leads to each character's uppercase, by its page.", &upper);
+    mappings(&mut out, "LOWER", "Which step leads to each character's lowercase, by its page.", &lower);
+    mappings(&mut out, "TITLE", "Which step leads to each character's titlecase, by its page.", &title);
+    mappings(&mut out, "FOLD", "Which step leads to each character's folding, by its page.", &folding);
+
+    // Scripts.
+    let scripts = data.values("sc");
+    out.levels("The number of each character's script in `SCRIPTS`, by its page.", "SCRIPT", "u8", &data.valued("Scripts.txt", &scripts));
+    let named = |name: &str| format!("Script::{}", variant(name));
+    out.table("Every script.", "SCRIPTS", "Script", 1, &scripts.iter().map(|v| named(&v.1)).collect::<Vec<_>>());
+    let mut lists = vec![Vec::new(); CODES];
+    for row in data.rows("ScriptExtensions.txt") {
+        assert!(row.len() == 2, "ScriptExtensions.txt: {row:?}");
+        let mut list: Vec<usize> = row[1].split(' ').map(|name| scripts.iter().position(|v| v.0 == name).expect("a script")).collect();
+        list.sort();
+        let (first, last) = range(&row[0]);
+        lists[first..=last].fill(list);
+    }
+    let (extension, lists) = numbered(&lists);
+    assert!(lists[0].is_empty(), "U+0000 has script extensions");
+    out.levels("The number of each character's list in `EXTENSIONS`, by its page; 0 if it has its script alone.", "EXTENSION", "u8", &extension);
+    out.bytes += lists.iter().map(|list| list.len()).sum::<usize>();
+    let rows: Vec<String> = lists.iter().map(|list| {
+        format!("&[{}]", list.iter().map(|&i| named(&scripts[i].1)).collect::<Vec<_>>().join(", "))
+    }).collect();
+    out.table("The lists of scripts.", "EXTENSIONS", "&'static [Script]", 16, &rows);
+
+    let mut script = head("Unicode's scripts.");
+    script.push_str("\n/// A script, by its name in Unicode: `OldNorthArabian` is Old_North_Arabian. `Common` is for characters that many scripts use,\n\
+        /// `Inherited` for marks that take the script of what they stand on, and `Unknown` for code points without a character.\n\
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub enum Script {\n");
+    for (_, name) in &scripts {
+        writeln!(script, "    {},", variant(name)).unwrap();
+    }
+    script.push_str("}\n\nimpl Script {\n    /// The four letters that ISO 15924 has for it: `Latn` for `Latin`.\n    pub fn code(self) -> &'static str {\n        match self {\n");
+    for (code, name) in &scripts {
+        writeln!(script, "            Script::{} => \"{code}\",", variant(name)).unwrap();
+    }
+    script.push_str("        }\n    }\n}\n");
+
+    std::fs::write(format!("{}/tables.rt", arguments[2]), &out.text).expect("OUT/tables.rt");
+    std::fs::write(format!("{}/script.rt", arguments[2]), &script).expect("OUT/script.rt");
+    println!("{} records, {} upper, {} lower, {} title, {} folded, {} canonical, {} compatibility, {} pairs, {} scripts, {} lists; {} bytes of tables",
+        records.len(), upper.len(), lower.len(), title.len(), folding.len(), canonical.len(), compatibility.len(), pairs.len(), scripts.len(),
+        lists.len() - 1, out.bytes);
+}

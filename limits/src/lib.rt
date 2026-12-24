@@ -1,0 +1,47 @@
+// Copyright 2026 The unicoil contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A crate that proves of itself that it does nothing but allocate (`specs/Allows.antt`), and calls all of unicoil. Its proof
+//! fails if unicoil does not say the same of its own functions.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use unicoil::*;
+
+/// Every property of a character, in one number.
+pub fn properties(c: char) -> usize {
+    let category = general_category(c);
+    let groups = [category.is_letter(), category.is_cased_letter(), category.is_mark(), category.is_number(), category.is_punctuation(),
+        category.is_symbol(), category.is_separator(), is_id_start(c), is_id_continue(c), is_xid_start(c), is_xid_continue(c), is_cased(c),
+        is_case_ignorable(c), is_soft_dotted(c), bidi_class(c) == BidiClass::LeftToRight, joining_type(c) == JoiningType::NonJoining,
+        east_asian_width(c) == EastAsianWidth::Wide, category == GeneralCategory::Unassigned, script(c) == Script::Latin];
+    let mut count = script(c).code().len();
+    for it in groups {
+        if it {
+            count = count.saturating_add(1);
+        }
+    }
+    count.saturating_add(script_extensions(c).len()).saturating_add(combining_class(c) as usize)
+}
+
+/// The mappings of a character are never empty, and never longer than they say.
+pub fn mappings(c: char) -> usize
+    ensures { result ≤ 48 }
+{
+    uppercase(c).as_slice().len() + lowercase(c).as_slice().len() + titlecase(c).as_slice().len() + folded(c).as_slice().len()
+        + canonical_decomposition(c).as_slice().len() + compatibility_decomposition(c).as_slice().len()
+}
+
+pub fn first(c: char) -> char {
+    compose(uppercase(c).as_slice()[0], canonical_decomposition(c).as_slice()[0]).unwrap_or(c)
+}
+
+pub fn texts(text: &str) -> bool {
+    if UNICODE_VERSION.0 < 18 {
+        return false;
+    }
+    let upper = to_uppercase(text);
+    let lower = to_lowercase(&upper);
+    fold_case(text) == lower && is_nfc(&nfc(text)) && is_nfd(&nfd(text)) && is_nfkc(&nfkc(text)) && is_nfkd(&nfkd(text))
+}

@@ -1,0 +1,174 @@
+// Copyright 2026 The unicoil contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The four normalization forms (UAX #15; the Unicode Standard, section 3.11).
+
+use crate::compose::compose;
+use crate::decompose::{canonical, canonical_decomposition, compatibility, compatibility_decomposition};
+use crate::lookup::combining_class;
+
+/// A character with its combining class.
+#[derive(Clone, Copy)]
+struct Item {
+    c: char,
+    class: u8,
+}
+
+fn push(items: &mut Vec<Item>, text: &[char]) {
+    for &c in text {
+        items.push(Item { c, class: combining_class(c) });
+    }
+}
+
+/// Puts each run of marks, whose class is not 0, in the order of their classes; those of one class stay in theirs.
+fn order(items: &mut Vec<Item>) {
+    let mut at = 0;
+    while at < items.len() {
+        let mut end = at;
+        while end < items.len() && items[end].class != 0 {
+            end += 1;
+        }
+        if end - at > 1 {
+            items[at..end].sort_by_key(|item| item.class);
+        }
+        at = end + 1;
+    }
+}
+
+fn canonical_items(text: &str) -> Vec<Item> {
+    let mut items = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        push(&mut items, canonical_decomposition(c).as_slice());
+    }
+    order(&mut items);
+    items
+}
+
+fn compatibility_items(text: &str) -> Vec<Item> {
+    let mut items = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        push(&mut items, compatibility_decomposition(c).as_slice());
+    }
+    order(&mut items);
+    items
+}
+
+fn text_of(items: &[Item]) -> String {
+    let mut out = String::with_capacity(items.len());
+    for item in items {
+        out.push(item.c);
+    }
+    out
+}
+
+fn text_of_characters(characters: &[char]) -> String {
+    let mut out = String::with_capacity(characters.len());
+    for &c in characters {
+        out.push(c);
+    }
+    out
+}
+
+/// Composes each character with the last one of class 0 before it, where the two compose and nothing between them blocks it: a
+/// character of its own class or a higher one.
+fn composed(items: &[Item]) -> String {
+    let mut out: Vec<char> = Vec::with_capacity(items.len());
+    let mut starter: Option<usize> = None;
+    let mut last = 0;
+    for item in items {
+        if let Some(at) = starter {
+            if out.len() == at + 1 || last < item.class {
+                if let Some(c) = compose(out[at], item.c) {
+                    out[at] = c;
+                    continue;
+                }
+            }
+        }
+        if item.class == 0 {
+            starter = Some(out.len());
+        }
+        last = item.class;
+        out.push(item.c);
+    }
+    text_of_characters(&out)
+}
+
+/// The text in Normalization Form C: decomposed canonically, and composed again. It is the form that most text has.
+pub fn nfc(text: &str) -> String {
+    if text.is_ascii() {
+        return String::from(text);
+    }
+    composed(&canonical_items(text))
+}
+
+/// The text in Normalization Form D: decomposed canonically.
+pub fn nfd(text: &str) -> String {
+    if text.is_ascii() {
+        return String::from(text);
+    }
+    text_of(&canonical_items(text))
+}
+
+/// The text in Normalization Form KC: decomposed by compatibility, and composed again.
+pub fn nfkc(text: &str) -> String {
+    if text.is_ascii() {
+        return String::from(text);
+    }
+    composed(&compatibility_items(text))
+}
+
+/// The text in Normalization Form KD: decomposed by compatibility.
+pub fn nfkd(text: &str) -> String {
+    if text.is_ascii() {
+        return String::from(text);
+    }
+    text_of(&compatibility_items(text))
+}
+
+/// Whether all characters come before `end`.
+fn is_below(text: &str, end: char) -> bool {
+    for c in text.chars() {
+        if c >= end {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether `nfc` would leave the text as it is.
+pub fn is_nfc(text: &str) -> bool {
+    // No character before the first mark, U+0300, changes.
+    is_below(text, '\u{300}') || nfc(text).as_str() == text
+}
+
+/// Whether `nfd` would leave the text as it is.
+pub fn is_nfd(text: &str) -> bool {
+    let mut last = 0;
+    for c in text.chars() {
+        let class = combining_class(c);
+        if (class != 0 && class < last) || canonical(c).is_some() {
+            return false;
+        }
+        last = class;
+    }
+    true
+}
+
+/// Whether `nfkc` would leave the text as it is.
+pub fn is_nfkc(text: &str) -> bool {
+    // No character before the first that has a decomposition, U+00A0, changes.
+    is_below(text, '\u{a0}') || nfkc(text).as_str() == text
+}
+
+/// Whether `nfkd` would leave the text as it is.
+pub fn is_nfkd(text: &str) -> bool {
+    let mut last = 0;
+    for c in text.chars() {
+        let class = combining_class(c);
+        if (class != 0 && class < last) || compatibility(c).is_some() {
+            return false;
+        }
+        last = class;
+    }
+    true
+}

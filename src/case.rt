@@ -1,0 +1,129 @@
+// Copyright 2026 The unicoil contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Uppercase, lowercase, titlecase and case folding (the Unicode Standard, section 3.13), with the longer mappings and without
+//! those of a single language.
+
+use crate::lookup::{is_case_ignorable, is_cased, place};
+use crate::tables;
+
+/// What a character is mapped to: one to three characters.
+#[derive(Clone, Copy, Debug)]
+pub struct CaseMapping {
+    text: [char; 3],
+    length: u8,
+    ghost some: { 1 ≤ length },
+    ghost few: { length ≤ 3 },
+}
+
+impl CaseMapping {
+    fn one(c: char) -> CaseMapping {
+        CaseMapping { text: [c, '\0', '\0'], length: 1 }
+    }
+
+    pub fn as_slice(&self) -> &[char]
+        ensures some { 1 ≤ length result.now }
+        ensures few { length result.now ≤ 3 }
+    {
+        &self.text[..self.length as usize]
+    }
+}
+
+/// The mapping of `c` that a table gives as a step to another character, or as the number of a longer text.
+fn mapped(c: char, step: i32, longer: &[[char; 3]]) -> CaseMapping {
+    if step < tables::LONG {
+        return CaseMapping::one((c as u32).checked_add_signed(step).and_then(char::from_u32).unwrap_or(c));
+    }
+    match longer.get((step - tables::LONG) as usize) {
+        Some(&text) => CaseMapping { text, length: if text[2] == '\0' { 2 } else { 3 } },
+        None => CaseMapping::one(c),
+    }
+}
+
+/// Its uppercase: `SS` for `ß`, and itself if it has no other.
+pub fn uppercase(c: char) -> CaseMapping {
+    let number = tables::UPPER_LEAF.get(place(&tables::UPPER_TOP, &tables::UPPER_MIDDLE, c)).copied().unwrap_or(0);
+    mapped(c, tables::UPPER_STEP.get(number as usize).copied().unwrap_or(0), &tables::UPPER_LONG)
+}
+
+/// Its lowercase. That of `Σ` is `σ` here, and may be `ς` in `to_lowercase`, which sees the word.
+pub fn lowercase(c: char) -> CaseMapping {
+    let number = tables::LOWER_LEAF.get(place(&tables::LOWER_TOP, &tables::LOWER_MIDDLE, c)).copied().unwrap_or(0);
+    mapped(c, tables::LOWER_STEP.get(number as usize).copied().unwrap_or(0), &tables::LOWER_LONG)
+}
+
+/// Its form as the first letter of a word in a title: `ǅ` for `ǆ`, whose uppercase is `Ǆ`.
+pub fn titlecase(c: char) -> CaseMapping {
+    let number = tables::TITLE_LEAF.get(place(&tables::TITLE_TOP, &tables::TITLE_MIDDLE, c)).copied().unwrap_or(0);
+    mapped(c, tables::TITLE_STEP.get(number as usize).copied().unwrap_or(0), &tables::TITLE_LONG)
+}
+
+/// Its full case folding, for comparing without regard to case: `ss` for `ß`.
+pub fn folded(c: char) -> CaseMapping {
+    let number = tables::FOLD_LEAF.get(place(&tables::FOLD_TOP, &tables::FOLD_MIDDLE, c)).copied().unwrap_or(0);
+    mapped(c, tables::FOLD_STEP.get(number as usize).copied().unwrap_or(0), &tables::FOLD_LONG)
+}
+
+fn push(out: &mut String, mapping: CaseMapping) {
+    for &c in mapping.as_slice() {
+        out.push(c);
+    }
+}
+
+/// The text in uppercase.
+pub fn to_uppercase(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_uppercase();
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        push(&mut out, uppercase(c));
+    }
+    out
+}
+
+/// Whether the first character that is not Case_Ignorable is Cased.
+fn goes_on(rest: &str) -> bool {
+    for c in rest.chars() {
+        if !is_case_ignorable(c) {
+            return is_cased(c);
+        }
+    }
+    false
+}
+
+/// The text in lowercase. A `Σ` that ends a word becomes `ς`: one after a Cased character and before none, past those that are
+/// Case_Ignorable.
+pub fn to_lowercase(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    let mut out = String::with_capacity(text.len());
+    // Whether the last character that is not Case_Ignorable is Cased.
+    let mut is_in_word = false;
+    for (at, c) in text.char_indices() {
+        // A sigma takes two bytes.
+        if c == 'Σ' && is_in_word && !goes_on(text.get(at.saturating_add(2)..).unwrap_or("")) {
+            out.push('ς');
+        } else {
+            push(&mut out, lowercase(c));
+        }
+        if !is_case_ignorable(c) {
+            is_in_word = is_cased(c);
+        }
+    }
+    out
+}
+
+/// The text's full case folding: two texts are the same but for case if their foldings are equal. It is for comparing, and not
+/// for showing.
+pub fn fold_case(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        push(&mut out, folded(c));
+    }
+    out
+}

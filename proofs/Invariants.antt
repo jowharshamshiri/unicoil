@@ -1,0 +1,21 @@
+-- Copyright 2026 The unicoil contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.unicoil.crate.given use normalize-composed-given, normalize-order-given
+from RattleGenerated.Prelude use Some, length, ℕ, ⊤, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+
+abbrev pub normalize-order {𝓁} : normalize-order-given {𝓁, _}
+normalize-order = record {
+  loop-at = λ now. ⊤;
+  loop-at-measure = λ now. length now.items - now.at;
+  loop-end = λ now. (now.at ≤ now.end) × (now.end ≤ length now.items.old);
+  loop-end-measure = λ now. length now.items - now.end;
+}
+
+abbrev pub normalize-composed {𝓁} : normalize-composed-given {𝓁, _}
+normalize-composed = record {
+  loop-item = λ now. (at : ℕ) → now.starter ≡ Some at → at < length now.out;
+}

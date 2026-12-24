@@ -1,0 +1,98 @@
+// Copyright 2026 The unicoil contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The full decompositions of one character.
+
+use crate::compose::{LEADING, SYLLABLE, SYLLABLES, TRAILING, TRAILINGS, VOWEL, VOWELS};
+use crate::lookup::place;
+use crate::tables;
+
+/// What a character is decomposed into: one to eighteen characters.
+#[derive(Clone, Copy, Debug)]
+pub struct Decomposition {
+    parts: Parts,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Parts {
+    Itself([char; 1]),
+    /// A syllable without a trailing consonant.
+    Two([char; 2]),
+    Three([char; 3]),
+    Listed(Listed),
+}
+
+/// A decomposition of the tables.
+#[derive(Clone, Copy, Debug)]
+struct Listed {
+    text: &'static [char],
+    ghost some: { 1 ≤ length text.now },
+    ghost few: { length text.now ≤ 18 },
+}
+
+impl Decomposition {
+    pub fn as_slice(&self) -> &[char]
+        ensures some { 1 ≤ length result.now }
+        ensures few { length result.now ≤ 18 }
+    {
+        match &self.parts {
+            Parts::Itself(text) => text,
+            Parts::Two(text) => text,
+            Parts::Three(text) => text,
+            Parts::Listed(listed) => listed.text,
+        }
+    }
+}
+
+/// The text of a table's entry: its place among `chars`, 32 times, and its length.
+fn listed(chars: &'static [char], entry: u32) -> Option<Decomposition> {
+    let at = (entry / 32) as usize;
+    let text = chars.get(at..at + (entry % 32) as usize)?;
+    if text.len() == 0 || text.len() > 18 {
+        return None;
+    }
+    Some(Decomposition { parts: Parts::Listed(Listed { text }) })
+}
+
+fn syllable(c: char) -> Option<Decomposition> {
+    let code = c as u32;
+    if code < SYLLABLE || code >= SYLLABLE + SYLLABLES {
+        return None;
+    }
+    let index = code - SYLLABLE;
+    let leading = char::from_u32(LEADING + index / (VOWELS * TRAILINGS))?;
+    let vowel = char::from_u32(VOWEL + index / TRAILINGS % VOWELS)?;
+    if index % TRAILINGS == 0 {
+        return Some(Decomposition { parts: Parts::Two([leading, vowel]) });
+    }
+    let trailing = char::from_u32(TRAILING + index % TRAILINGS)?;
+    Some(Decomposition { parts: Parts::Three([leading, vowel, trailing]) })
+}
+
+/// Its canonical decomposition, if it has one.
+pub fn canonical(c: char) -> Option<Decomposition> {
+    let number = tables::CANONICAL_LEAF.get(place(&tables::CANONICAL_TOP, &tables::CANONICAL_MIDDLE, c)).copied().unwrap_or(0);
+    if number == 0 {
+        return syllable(c);
+    }
+    listed(&tables::CANONICAL_CHARS, tables::CANONICAL_AT.get(number as usize).copied().unwrap_or(0))
+}
+
+/// Its compatibility decomposition, if it has one: the canonical one, if Unicode has no other.
+pub fn compatibility(c: char) -> Option<Decomposition> {
+    let number = tables::COMPATIBILITY_LEAF.get(place(&tables::COMPATIBILITY_TOP, &tables::COMPATIBILITY_MIDDLE, c)).copied().unwrap_or(0);
+    if number == 0 {
+        return canonical(c);
+    }
+    listed(&tables::COMPATIBILITY_CHARS, tables::COMPATIBILITY_AT.get(number as usize).copied().unwrap_or(0))
+}
+
+/// Its full canonical decomposition, of up to four characters: `e` and U+0301 for `é`, and itself if it has none.
+pub fn canonical_decomposition(c: char) -> Decomposition {
+    canonical(c).unwrap_or(Decomposition { parts: Parts::Itself([c]) })
+}
+
+/// Its full compatibility decomposition, which also drops what only its look says: `f` and `i` for `ﬁ`. Itself if it has none.
+pub fn compatibility_decomposition(c: char) -> Decomposition {
+    compatibility(c).unwrap_or(Decomposition { parts: Parts::Itself([c]) })
+}
