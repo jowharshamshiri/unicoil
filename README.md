@@ -84,7 +84,7 @@ character, whatever is around it.
 Rattle's library has uppercase and lowercase too, by Unicode 17.0.0. They are here as well so that all four are of one version.
 
 **Properties.** Each function gives what Unicode's property of that name says. A code point without a character has properties too: it is `Unassigned`, and its
-`BidiClass` is that of its block. `script_extensions` gives the scripts that a character is used with, or its script alone. The `is_xid_…` functions differ from the `is_id_…` ones in a few
+`BidiClass` and `EastAsianWidth` are those that Unicode gives its range. `script_extensions` gives the scripts that a character is used with, or its script alone. The `is_xid_…` functions differ from the `is_id_…` ones in a few
 characters, so that a normalized identifier is still one.
 
 **There are no errors:** every text and character has an answer.
@@ -95,8 +95,8 @@ characters, so that a normalized identifier is still one.
 |---|---|
 | Input | None of its own. Memory is the limit |
 | Output, in bytes | At most 3 times the input for `nfc`, `nfd`, uppercase and folding, 1.5 times for lowercase, and 11 times for `nfkc` and `nfkd` |
-| Memory while normalizing | About 8 bytes for each byte of the text, and 4 for each character of the result, beside the output |
-| Time | Linear, but for a run of marks, which is sorted: n log n in its length. A property is three reads |
+| Memory while normalizing | Beside the output, 8 bytes for each byte of the text, or for each character of its decomposition if those are more, and up to twice that while the buffer grows. Composing takes 4 more for each character of the decomposition |
+| Time | Linear, but for a run of marks, which is sorted: n log n in its length. A property is a few reads |
 | Size of a program | It has only the tables of the functions that it calls. `general_category` adds 33 KB, `nfc` 92, `nfkc` 125, and all together about 200 |
 
 ## What is proved

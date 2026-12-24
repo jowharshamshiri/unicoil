@@ -396,7 +396,7 @@ fn main() {
     out.integers("The properties that a character has or has not, of each record.", "RECORD_FLAGS", "u8",
         &records.iter().map(|r| r[5]).collect::<Vec<_>>());
 
-    // Normalization. The Hangul syllables are left to src/hangul.rt.
+    // Normalization. The Hangul syllables are left to src/compose.rt and src/decompose.rt.
     assert!(raw.values().all(|(_, text)| text.iter().all(|c| !(0xac00..0xd7a4).contains(c))), "a syllable in a decomposition");
     let mut canonical = BTreeMap::new();
     let mut compatibility = BTreeMap::new();
