@@ -101,7 +101,7 @@ characters, so that a normalized identifier is still one.
 
 ## What is proved
 
-`rack build` checks these claims, with Rattle toolchain 0.3.58.
+`rack build` checks these claims, with Rattle toolchain 0.27.376.
 
 - **Total:** every function ends and does not panic, for every input. That does not cover running out of memory.
 - **In bounds:** every index, slice and sum.

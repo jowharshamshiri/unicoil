@@ -3,9 +3,9 @@
 
 module(name = "can.unicoil")
 
-bazel_dep(name = "rattle", version = "0.3.58")
+bazel_dep(name = "rattle", version = "0.27.376")
 local_path_override(
     module_name = "rattle",
     path = ".rack/toolchain/rattle",
 )
-# rack-generated sha256:95fb884caf2d7f1a160e241c9cc1f4d50c16f60c4dbdc5a99a251871518ab1ad
+# rack-generated sha256:9eab59227cfbe2e6a17bc44baf060584a7e4e448e3ed14dd00741f17fe811bd6

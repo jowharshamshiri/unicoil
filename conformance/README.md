@@ -1,7 +1,7 @@
 # Conformance
 
 `run.sh` fetches the files below into `data/`, makes `src/tables.rt` and `src/script.rt` from them, and fails if the two in the repository
-differ. Then it compares unicoil with the files, and fails if one answer is another. It needs an installed Rattle toolchain 0.3.58.
+differ. Then it compares unicoil with the files, and fails if one answer is another. It needs an installed Rattle toolchain 0.27.376.
 
 `run.sh --table` writes the two files anew.
 
